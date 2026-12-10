@@ -32,7 +32,7 @@ PLEX_TOKEN = os.environ.get("PLEX_TOKEN", "")
 PLEX_SECTION_ID = os.environ.get("PLEX_SECTION_ID", "")
 PLEX_LIBRARY_PATH = os.environ.get("PLEX_LIBRARY_PATH", "").rstrip("/")
 
-DOWNLOAD_ATTEMPTS = 2  # one immediate retry per episode
+DOWNLOAD_ATTEMPTS = 1  # download_episode already falls back to every video server of the page
 
 os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -242,8 +242,48 @@ def remove_partial_files(temp_dir, base_filename):
             pass
 
 
+SERVER_BUTTONS = "a.servers.btn-show"   # one button per video server on the episode page
+STREAM_WAIT_SECONDS = 15
+AD_HOSTS = ("doubleclick", "googlesyndication", "imasdk")
+
+
+def detect_stream(page, episode_url, server_index):
+    """Selects one video server on the episode page and waits for its video stream request.
+    Returns (stream_url, referer) or (None, None). Index 0 is the server the page opens with."""
+    detected = {"url": None, "referer": episode_url}
+
+    def intercept_request(request):
+        url = request.url.lower()
+        if (".m3u8" in url or ".mp4" in url) and not detected["url"]:
+            if not any(ad in url for ad in AD_HOSTS):
+                detected["url"] = request.url
+                detected["referer"] = request.headers.get("referer", episode_url)
+
+    page.on("request", intercept_request)
+    try:
+        if server_index > 0:
+            page.locator(SERVER_BUTTONS).nth(server_index).click()
+        time.sleep(3)
+
+        if not detected["url"]:
+            try:  # most players only start loading the video after a click
+                box = page.locator("iframe").first.bounding_box()
+                if box:
+                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            except Exception:
+                pass
+
+        waited = 0
+        while not detected["url"] and waited < STREAM_WAIT_SECONDS:
+            time.sleep(1)
+            waited += 1
+    finally:
+        page.remove_listener("request", intercept_request)
+    return detected["url"], detected["referer"]
+
+
 def download_episode(page, series_url, episode_num, target_dir, temp_dir, series_name):
-    """Intercepts media stream and triggers download."""
+    """Tries each video server of the episode in page order until one stream downloads."""
     episode_url = f"{series_url.rstrip('/')}/{episode_num}/"
     base_filename = f"{series_name} {episode_num:02d}"
 
@@ -255,70 +295,52 @@ def download_episode(page, series_url, episode_num, target_dir, temp_dir, series
     final_mp4 = os.path.join(target_dir, f"{base_filename}.mp4")
 
     logging.info(f"Opening Episode {episode_num:02d}: {episode_url}")
-    detected_stream = {"url": None, "referer": episode_url}
-
-    def intercept_request(request):
-        url = request.url.lower()
-        if (".m3u8" in url or ".mp4" in url) and not detected_stream["url"]:
-            if not any(ad in url for ad in ["doubleclick", "googlesyndication", "imasdk"]):
-                detected_stream["url"] = request.url
-                detected_stream["referer"] = request.headers.get("referer", episode_url)
-                logging.info(f"Stream detected: {request.url[:75]}...")
-
-    page.on("request", intercept_request)
-    try:
-        page.goto(episode_url, wait_until="domcontentloaded")
-        time.sleep(3)
-
-        if not detected_stream["url"]:
-            try:
-                iframe = page.locator("iframe").first
-                box = iframe.bounding_box()
-                if box:
-                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-            except Exception:
-                pass
-
-        retry_count = 0
-        while not detected_stream["url"] and retry_count < 15:
-            time.sleep(1)
-            retry_count += 1
-    finally:
-        page.remove_listener("request", intercept_request)
-
-    if not detected_stream["url"]:
-        logging.warning(f"Video stream not detected for episode {episode_num:02d}.")
-        return False
-
+    page.goto(episode_url, wait_until="domcontentloaded")
+    buttons = page.locator(SERVER_BUTTONS)
+    server_names = [name.strip() for name in buttons.all_inner_texts()] or ["default"]
     user_agent = page.evaluate("() => navigator.userAgent")
-    ydl_opts = {
-        'outtmpl': temp_template,
-        'merge_output_format': 'mp4',
-        'http_headers': {
-            'Referer': detected_stream["referer"],
-            'User-Agent': user_agent
-        },
-        'concurrent_fragment_downloads': 4,
-        'quiet': True
-    }
 
-    try:
-        logging.info(f"Downloading to temp directory: {temp_mp4}")
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([detected_stream["url"]])
+    for index, server in enumerate(server_names):
+        try:
+            stream_url, referer = detect_stream(page, episode_url, index)
+        except Exception as err:
+            logging.warning(f"Episode {episode_num:02d}: server {server} could not be opened: {err}")
+            continue
+        if not stream_url:
+            logging.info(f"Episode {episode_num:02d}: no stream on server {server}, trying the next one.")
+            continue
 
-        if os.path.exists(temp_mp4):
-            logging.info(f"Moving file to final location: {final_mp4}")
-            shutil.move(temp_mp4, final_mp4)
-            logging.info(f"Episode {episode_num:02d} completed successfully: {final_mp4}")
-            return True
-        logging.error(f"File not found in temp folder: {temp_mp4}")
-        return False
-    except Exception as err:
-        logging.error(f"Download/move error on episode {episode_num:02d}: {err}")
-        return False
-    finally:
-        remove_partial_files(temp_dir, base_filename)
+        logging.info(f"Stream detected on server {server}: {stream_url[:75]}...")
+        ydl_opts = {
+            'outtmpl': temp_template,
+            'merge_output_format': 'mp4',
+            'http_headers': {
+                'Referer': referer,
+                'User-Agent': user_agent
+            },
+            'concurrent_fragment_downloads': 4,
+            'quiet': True,
+            'noprogress': True   # no progress bars in the container log
+        }
+        try:
+            logging.info(f"Downloading to temp directory: {temp_mp4}")
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([stream_url])
+
+            if os.path.exists(temp_mp4):
+                logging.info(f"Moving file to final location: {final_mp4}")
+                shutil.move(temp_mp4, final_mp4)
+                logging.info(f"Episode {episode_num:02d} completed successfully from server {server}: {final_mp4}")
+                return True
+            logging.error(f"File not found in temp folder: {temp_mp4}")
+        except Exception as err:
+            logging.error(f"Download/move error on episode {episode_num:02d} (server {server}): {err}")
+        finally:
+            remove_partial_files(temp_dir, base_filename)
+
+    logging.warning(f"Video stream not detected for episode {episode_num:02d} on any server "
+                    f"({', '.join(server_names)}).")
+    return False
 
 
 def free_space_problem(config):
