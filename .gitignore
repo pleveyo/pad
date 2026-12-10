@@ -1,0 +1,13 @@
+# Runtime data: lives in /opt/stacks/pad/data on the NAS, not in the repo
+active_series.json
+active_series.json.tmp
+*.log
+*.log.*
+data/
+
+# Secrets
+.env
+
+# Python clutter
+__pycache__/
+*.pyc

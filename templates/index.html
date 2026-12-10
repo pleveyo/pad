@@ -24,15 +24,20 @@
             <h2 class="mb-0">Pleveyo Anime Downloader</h2>
             <small class="text-secondary">Automated Series Monitor & Downloader</small>
         </div>
-        <form action="/run-check" method="POST">
-            <button class="btn btn-primary" type="submit" {% if is_running %}disabled{% endif %}>
-                {% if is_running %}
-                    <span class="spinner-border spinner-border-sm me-1"></span> Running Check...
-                {% else %}
-                    ▶ Run Check Now
-                {% endif %}
-            </button>
-        </form>
+        <div class="d-flex gap-2">
+            <form action="/test-notification" method="POST">
+                <button class="btn btn-outline-secondary" type="submit">🔔 Test Notification</button>
+            </form>
+            <form action="/run-check" method="POST">
+                <button class="btn btn-primary" type="submit" {% if is_running %}disabled{% endif %}>
+                    {% if is_running %}
+                        <span class="spinner-border spinner-border-sm me-1"></span> Running Check...
+                    {% else %}
+                        ▶ Run Check Now
+                    {% endif %}
+                </button>
+            </form>
+        </div>
     </div>
 
     <!-- Alert Messages -->
@@ -85,8 +90,25 @@
                                 {% for url, name in series.items() %}
                                 <tr>
                                     <td>
-                                        <strong>{{ name }}</strong><br>
+                                        <strong>{{ name }}</strong>
+                                        {% set st = status.get(url) %}
+                                        {% if st and st.status %}
+                                            <span class="badge {% if st.status == 'Completed' %}bg-success{% else %}bg-info text-dark{% endif %} ms-1">{{ st.status }}</span>
+                                        {% endif %}
+                                        <br>
                                         <small class="text-secondary"><a href="{{ url }}" target="_blank" class="text-decoration-none text-muted">{{ url }}</a></small>
+                                        {% if st %}
+                                        <div class="small text-secondary mt-1">
+                                            {% if st.published is defined %}Episodes: {{ st.local }} / {{ st.published }} · {% endif %}
+                                            Last check: {{ st.last_check }}
+                                            {% if st.last_download %} · Last download: ep {{ '%02d' % st.last_episode }} on {{ st.last_download }}{% endif %}
+                                        </div>
+                                        {% if st.problem %}
+                                        <div class="small text-warning">⚠ {{ st.problem }}</div>
+                                        {% endif %}
+                                        {% else %}
+                                        <div class="small text-secondary mt-1">Not checked yet</div>
+                                        {% endif %}
                                     </td>
                                     <td style="width: 90px;">
                                         <form action="/delete" method="POST" onsubmit="return confirm('Remove this series from tracking?');">
@@ -112,7 +134,7 @@
             <div class="card border-0 shadow-sm h-100">
                 <div class="card-header bg-body d-flex justify-content-between align-items-center">
                     <h5 class="card-title mb-0">Execution Log</h5>
-                    <small class="text-secondary">Schedules: 08:00 & 20:00</small>
+                    <small class="text-secondary">Schedules: {{ schedules }}</small>
                 </div>
                 <div class="card-body p-2 d-flex flex-column">
                     <div class="log-box p-3 rounded flex-grow-1" id="logBox">{{ logs }}</div>
