@@ -16,6 +16,8 @@ from flask import Flask, render_template, request, redirect, url_for
 from playwright.sync_api import sync_playwright
 import yt_dlp
 
+import media_fix
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "config.json")
 # Runtime data (series list and log) lives outside the code so the repo stays clean
@@ -328,6 +330,11 @@ def download_episode(page, series_url, episode_num, target_dir, temp_dir, series
                 ydl.download([stream_url])
 
             if os.path.exists(temp_mp4):
+                if media_fix.is_disguised(temp_mp4):
+                    # Segments disguised as PNG images (Tengu): Plex cannot play the file as it is
+                    images, seconds = media_fix.repair_file(temp_mp4)
+                    logging.info(f"Episode {episode_num:02d}: removed {images} fake images from the video "
+                                 f"({seconds / 60:.1f} min)")
                 logging.info(f"Moving file to final location: {final_mp4}")
                 shutil.move(temp_mp4, final_mp4)
                 logging.info(f"Episode {episode_num:02d} completed successfully from server {server}: {final_mp4}")

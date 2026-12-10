@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN playwright install chromium
 
 # Copy application files (runtime data is mounted at /app/data)
-COPY pad.py config.json ./
+COPY pad.py media_fix.py config.json ./
 COPY templates ./templates
 
 # Expose web server port
